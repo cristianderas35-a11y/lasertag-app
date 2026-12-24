@@ -28,6 +28,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+import org.json.JSONObject;
 
 /** Servidor WebSocket generico: pasa los mensajes al JavaScript, donde corre el motor del juego. */
 @CapacitorPlugin(name = "WsServer")
@@ -37,6 +40,21 @@ public class WsServerPlugin extends Plugin {
     private final Map<Integer, WebSocket> conns = new ConcurrentHashMap<>();
     private final Map<WebSocket, Integer> ids = new ConcurrentHashMap<>();
     private int nextId = 1;
+
+    // Cola de eventos que el JavaScript consulta con poll() (no depende de addListener)
+    private final ConcurrentLinkedQueue<String> events = new ConcurrentLinkedQueue<>();
+
+    private void emit(String type, int id, String data) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("e", type);
+            o.put("id", id);
+            if (data != null) o.put("d", data);
+            events.add(o.toString());
+        } catch (Exception e) {
+            // ignorar
+        }
+    }
 
     // ---- Descubrimiento en la red local (sin escribir IPs) ----
     private static final int DISCOVERY_PORT = 3002;
@@ -113,6 +131,7 @@ public class WsServerPlugin extends Plugin {
         server = null;
         conns.clear();
         ids.clear();
+        events.clear();
         stopAnnounceInternal();
     }
 
@@ -129,9 +148,7 @@ public class WsServerPlugin extends Plugin {
                     int id = nextId++;
                     conns.put(id, conn);
                     ids.put(conn, id);
-                    JSObject o = new JSObject();
-                    o.put("id", id);
-                    notifyListeners("open", o);
+                    emit("o", id, null);
                 }
 
                 @Override
@@ -139,19 +156,14 @@ public class WsServerPlugin extends Plugin {
                     Integer id = ids.remove(conn);
                     if (id == null) return;
                     conns.remove(id);
-                    JSObject o = new JSObject();
-                    o.put("id", id);
-                    notifyListeners("close", o);
+                    emit("c", id, null);
                 }
 
                 @Override
                 public void onMessage(WebSocket conn, String message) {
                     Integer id = ids.get(conn);
                     if (id == null) return;
-                    JSObject o = new JSObject();
-                    o.put("id", id);
-                    o.put("data", message);
-                    notifyListeners("message", o);
+                    emit("m", id, message);
                 }
 
                 @Override
@@ -175,6 +187,22 @@ public class WsServerPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Error al iniciar el servidor: " + e.getMessage());
         }
+    }
+
+    /** Devuelve los eventos pendientes (uno por linea, en JSON). */
+    @PluginMethod
+    public void poll(PluginCall call) {
+        StringBuilder sb = new StringBuilder();
+        String s;
+        int n = 0;
+        while (n < 300 && (s = events.poll()) != null) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
+            n++;
+        }
+        JSObject o = new JSObject();
+        o.put("events", sb.toString());
+        call.resolve(o);
     }
 
     @PluginMethod

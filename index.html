@@ -508,7 +508,17 @@ function randomCode() {
   for (let i = 0; i < 4; i++) s += A[Math.floor(Math.random() * A.length)];
   return s;
 }
-const getWs = () => window.Capacitor.registerPlugin('WsServer');
+// Puente nativo: llama a los métodos del plugin Java sin depender de registerPlugin
+function nat(method, opts) {
+  const C = window.Capacitor;
+  if (!C) return Promise.reject(new Error('sin puente nativo'));
+  try {
+    if (typeof C.nativePromise === 'function') return Promise.resolve(C.nativePromise('WsServer', method, opts || {}));
+    if (C.Plugins && C.Plugins.WsServer && typeof C.Plugins.WsServer[method] === 'function') return Promise.resolve(C.Plugins.WsServer[method](opts || {}));
+    if (typeof C.registerPlugin === 'function') return Promise.resolve(C.registerPlugin('WsServer')[method](opts || {}));
+  } catch (e) { return Promise.reject(e); }
+  return Promise.reject(new Error('puente nativo no disponible (' + Object.keys(C).join(',') + ')'));
+}
 
 if (IN_APP) {
   $('boxApp').style.display = 'block';
@@ -534,26 +544,41 @@ function loadEngine() {
 async function startHostServer(name) {
   if (hostEngine) return;
   await loadEngine();
-  const WsServer = getWs();
   const eng = window.createGameHost({
-    send: (id, data) => { WsServer.send({ id, data }).catch(() => {}); },
-    kick: (id) => { WsServer.closeClient({ id }).catch(() => {}); },
+    send: (id, data) => { nat('send', { id, data }).catch(() => {}); },
+    kick: (id) => { nat('closeClient', { id }).catch(() => {}); },
   });
-  const handles = [];
   try {
-    handles.push(await WsServer.addListener('open', (e) => eng.open(e.id)));
-    handles.push(await WsServer.addListener('message', (e) => eng.message(e.id, e.data)));
-    handles.push(await WsServer.addListener('close', (e) => eng.close(e.id)));
-    await WsServer.start({ port: HOST_PORT });
-    await WsServer.startAnnounce({ name: 'Partida de ' + (name || 'jugador'), port: HOST_PORT });
-    const r = await WsServer.getIps();
-    hostIps = (r.ips || '').split(',').filter(Boolean);
+    await nat('start', { port: HOST_PORT });
+    await nat('startAnnounce', { name: 'Partida de ' + (name || 'jugador'), port: HOST_PORT });
+    const r = await nat('getIps');
+    hostIps = ((r && r.ips) || '').split(',').filter(Boolean);
   } catch (e) {
-    handles.forEach((hd) => { try { hd.remove(); } catch (x) {} });
     eng.stop();
     throw e;
   }
   hostEngine = eng;
+  // Consulta los eventos del servidor nativo (conexiones, mensajes, desconexiones)
+  let busy = false;
+  setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const r = await nat('poll');
+      const text = r && r.events;
+      if (text) {
+        for (const line of text.split('\n')) {
+          if (!line) continue;
+          let ev;
+          try { ev = JSON.parse(line); } catch (e) { continue; }
+          if (ev.e === 'o') eng.open(ev.id);
+          else if (ev.e === 'm') eng.message(ev.id, ev.d);
+          else if (ev.e === 'c') eng.close(ev.id);
+        }
+      }
+    } catch (e) {}
+    busy = false;
+  }, 30);
 }
 
 // Busca partidas en la red local (sin escribir IPs)
@@ -563,7 +588,7 @@ async function lanScan() {
   setBusy(true);
   setErr('Buscando partidas cercanas...');
   try {
-    const r = await getWs().scan({ timeoutMs: 2500 });
+    const r = await nat('scan', { timeoutMs: 2500 });
     const games = (r.games || '').split('\n').filter(Boolean).map((l) => {
       const p = l.split('\t');
       return { ip: p[0], port: p[1], name: p[2] || 'Partida' };

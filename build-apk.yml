@@ -1,0 +1,56 @@
+name: Compilar APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Preparar proyecto
+        run: |
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @mediapipe/tasks-vision
+          mkdir -p www/mp www/models
+          cp index.html engine.js config.js www/
+          cp -r node_modules/@mediapipe/tasks-vision/wasm www/mp/wasm
+          cp node_modules/@mediapipe/tasks-vision/vision_bundle.mjs www/mp/vision_bundle.js
+          curl -L -o www/models/efficientdet_lite0_uint8.tflite https://storage.googleapis.com/mediapipe-tasks/object_detector/efficientdet_lite0_uint8.tflite
+          cat > capacitor.config.json <<'EOT'
+          {
+            "appId": "com.lasertag.ar",
+            "appName": "Laser Tag AR",
+            "webDir": "www",
+            "server": { "androidScheme": "http", "cleartext": true }
+          }
+          EOT
+      - name: Crear app Android
+        run: |
+          npx cap add android
+          D=android/app/src/main/java/com/lasertag/ar
+          ls $D
+          cp WsServerPlugin.java MainActivity.java $D/
+          sed -i "s|^dependencies {|dependencies {\n    implementation 'org.java-websocket:Java-WebSocket:1.5.6'|" android/app/build.gradle
+          grep -q "Java-WebSocket" android/app/build.gradle
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />\n    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application|' $M
+          sed -i 's|<activity|<activity android:screenOrientation="sensorLandscape"|' $M
+          npx cap sync android
+          grep -q usesCleartextTraffic $M || sed -i 's|<application|<application android:usesCleartextTraffic="true"|' $M
+          cat $M
+      - name: Compilar
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lasertag-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

@@ -1,0 +1,931 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Láser Tag AR</title>
+<style>
+  :root { --bg:#0b0f1a; --fg:#f2f5ff; --muted:#8b93ad; --accent:#2dd4bf; --card:#151b2e; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; overflow:hidden; user-select:none; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; z-index:0; background:#000; }
+  .screen { position:fixed; inset:0; z-index:1; display:none; padding:20px; overflow-y:auto;
+    padding-top:max(20px,env(safe-area-inset-top)); padding-bottom:max(20px,env(safe-area-inset-bottom)); }
+  .screen.on { display:block; }
+  .screen.solid { background:var(--bg); }
+  h1 { margin:8px 0 4px; font-size:28px; }
+  h2 { margin:18px 0 8px; font-size:18px; }
+  p.sub { color:var(--muted); margin:0 0 20px; }
+  input,select,button { font:inherit; border-radius:12px; border:1px solid #2a3350; background:var(--card);
+    color:var(--fg); padding:14px; width:100%; }
+  button.primary { background:var(--accent); color:#04201c; font-weight:700; border:none; }
+  button:disabled { opacity:.45; }
+  .row { display:flex; gap:10px; margin:10px 0; }
+  .row > * { flex:1; }
+  .err { color:#ff6b6b; min-height:20px; margin-top:8px; }
+  .card { background:var(--card); border-radius:14px; padding:12px 14px; margin:8px 0; display:flex;
+    align-items:center; gap:10px; }
+  .dot { width:16px; height:16px; border-radius:50%; background:#888; flex:none; }
+  .tag { margin-left:auto; font-size:12px; color:var(--muted); }
+  .mycolor { display:flex; align-items:center; gap:10px; font-size:14px; }
+
+  /* Juego */
+  #game { background:transparent; padding:0; overflow:hidden; }
+  #cross { position:absolute; left:50%; top:50%; width:64px; height:64px; margin:-32px 0 0 -32px;
+    border:2px solid rgba(255,255,255,.85); border-radius:50%; transition:all .1s; }
+  #cross::before,#cross::after { content:""; position:absolute; background:rgba(255,255,255,.85); }
+  #cross::before { left:50%; top:-10px; bottom:-10px; width:2px; margin-left:-1px; }
+  #cross::after { top:50%; left:-10px; right:-10px; height:2px; margin-top:-1px; }
+  #cross.lock { border-color:#ff3b30; transform:scale(.8); box-shadow:0 0 18px #ff3b30; }
+  #cross.lock::before,#cross.lock::after { background:#ff3b30; }
+  #hit { position:absolute; left:50%; top:50%; font-size:46px; font-weight:900; color:#fff;
+    transform:translate(-50%,-50%); opacity:0; pointer-events:none; text-shadow:0 0 10px #000; }
+  #hit.show { animation:pop .35s ease-out; }
+  @keyframes pop { 0%{opacity:1;transform:translate(-50%,-50%) scale(.6)} 100%{opacity:0;transform:translate(-50%,-50%) scale(1.5)} }
+  #flash { position:absolute; inset:0; pointer-events:none; opacity:0; background:#ff3b30; }
+  #flash.show { animation:fl .4s ease-out; }
+  @keyframes fl { 0%{opacity:.55} 100%{opacity:0} }
+  .top { position:absolute; top:max(10px,env(safe-area-inset-top)); left:10px; right:10px; display:flex;
+    justify-content:space-between; align-items:flex-start; gap:8px; pointer-events:none; }
+  .pill { background:rgba(0,0,0,.55); border-radius:12px; padding:8px 12px; font-weight:700; }
+  #hpbar { width:130px; height:10px; background:rgba(255,255,255,.25); border-radius:6px; overflow:hidden; margin-top:6px; }
+  #hpfill { height:100%; width:100%; background:#22c55e; transition:width .2s; }
+  #feed { position:absolute; top:max(80px,calc(env(safe-area-inset-top) + 70px)); left:10px; right:10px;
+    pointer-events:none; font-size:13px; }
+  #feed div { background:rgba(0,0,0,.55); display:inline-block; padding:4px 10px; border-radius:8px; margin:2px 0; }
+  .bottom { position:absolute; left:0; right:0; bottom:max(18px,env(safe-area-inset-bottom));
+    display:flex; justify-content:space-between; align-items:flex-end; padding:0 18px; }
+  #fire { width:110px; height:110px; border-radius:50%; background:#ff3b30; border:4px solid #fff;
+    font-weight:900; font-size:18px; color:#fff; padding:0; }
+  #fire:active { transform:scale(.94); }
+  #reload { width:84px; height:84px; border-radius:50%; padding:0; background:rgba(0,0,0,.6); font-weight:700; }
+  #dead { position:absolute; inset:0; background:rgba(120,0,0,.7); display:none; align-items:center;
+    justify-content:center; flex-direction:column; font-size:26px; font-weight:800; }
+  #dead.on { display:flex; }
+  table { width:100%; border-collapse:collapse; margin:10px 0; }
+  td,th { padding:10px 6px; text-align:left; border-bottom:1px solid #243051; }
+  th { color:var(--muted); font-weight:500; font-size:13px; }
+
+  /* Horizontal */
+  .screen { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20px,env(safe-area-inset-right)); }
+  .top { left:max(10px,env(safe-area-inset-left)); right:max(10px,env(safe-area-inset-right)); }
+  .bottom { padding:0 max(18px,env(safe-area-inset-right)) 0 max(18px,env(safe-area-inset-left)); }
+  @media (orientation:landscape) and (max-height:520px) {
+    h1 { font-size:22px; margin:2px 0; }
+    h2 { margin:8px 0 4px; }
+    p.sub { margin:0 0 8px; }
+    .screen { padding-top:10px; padding-bottom:10px; }
+    #join,#lobby,#end { max-width:640px; margin:0 auto; }
+    #cross { width:52px; height:52px; margin:-26px 0 0 -26px; }
+    #fire { width:92px; height:92px; font-size:16px; }
+    #reload { width:70px; height:70px; font-size:13px; }
+    .bottom { bottom:max(10px,env(safe-area-inset-bottom)); }
+    #feed { top:64px; }
+    .pill { padding:6px 10px; font-size:14px; }
+    #hpbar { width:110px; }
+  }
+  /* Aviso para girar el celular durante la partida */
+  #rotate { display:none; position:fixed; inset:0; z-index:10; background:rgba(11,15,26,.96);
+    align-items:center; justify-content:center; flex-direction:column; text-align:center; font-size:20px; padding:30px; }
+  #rotate .ic { font-size:60px; display:inline-block; animation:rot 2s ease-in-out infinite; }
+  @keyframes rot { 0%,30%{transform:rotate(0)} 70%,100%{transform:rotate(-90deg)} }
+  @media (orientation:portrait) { body.ingame #rotate { display:flex; } }
+
+  /* Controles movibles */
+  .ctl { position:absolute; transform:translate(-50%,-50%) scale(var(--s,1)); touch-action:none; z-index:3; }
+  #fire:active { transform:translate(-50%,-50%) scale(calc(var(--s,1) * .94)); }
+  #zoom2,#zoom4 { width:64px; height:64px; border-radius:50%; padding:0; font-weight:800; font-size:18px;
+    background:rgba(0,0,0,.6); border:2px solid #fff; color:#fff; }
+  .ctl.on { background:var(--accent) !important; color:#04201c !important; border-color:var(--accent) !important; }
+  #colorPill { position:absolute; right:max(10px,env(safe-area-inset-right)); top:calc(max(10px,env(safe-area-inset-top)) + 50px); }
+  #gear { position:absolute; left:50%; top:max(56px,calc(env(safe-area-inset-top) + 50px)); transform:translateX(-50%);
+    width:38px; height:38px; border-radius:50%; padding:0; background:rgba(0,0,0,.55); font-size:18px; z-index:3; }
+  #scope { position:absolute; inset:0; pointer-events:none; opacity:0; transition:opacity .15s;
+    background:radial-gradient(circle at center, transparent 0, transparent 36%, rgba(0,0,0,.78) 68%); }
+  #scope.on { opacity:1; }
+  #zoomLabel { position:absolute; left:50%; top:calc(50% + 44px); transform:translateX(-50%); color:#fff;
+    font-weight:800; text-shadow:0 0 6px #000; pointer-events:none; }
+  #video-wrap-fix { display:none; }
+  #cam { transition:transform .15s; transform-origin:center center; }
+  #editBar { display:none; position:absolute; top:max(10px,env(safe-area-inset-top)); left:50%;
+    transform:translateX(-50%); width:min(560px,72%); background:rgba(11,15,26,.9); border-radius:14px;
+    padding:10px 12px; z-index:6; font-size:13px; }
+  body.editing #editBar { display:block; }
+  body.editing .top, body.editing #feed, body.editing #gear, body.editing #dead { display:none !important; }
+  body.editing .ctl { outline:2px dashed var(--accent); outline-offset:6px; }
+  body.editing .ctl.sel { outline-color:#facc15; }
+  #editBar .r { display:flex; gap:10px; align-items:center; margin:8px 0 0; }
+  #editBar button { padding:10px; }
+  #editBar input[type=range] { padding:0; flex:1; }
+  /* Arma en primera persona (vista desde atras, apuntando al frente) */
+  #weapon { position:absolute; left:50%; bottom:-4%; width:min(42vw,420px); pointer-events:none; z-index:2;
+    transform:translateX(-50%); transform-origin:50% 100%; transition:transform .25s ease, opacity .25s ease; }
+  #weapon svg { width:100%; height:auto; display:block; overflow:visible; }
+  #weapon.scoped, #weapon.dead { transform:translateX(-50%) translateY(60%); opacity:0; }
+  #weapon.hide { display:none; }
+  #gSway { animation:gSway 4.5s ease-in-out infinite; }
+  #gRecoil, #gTilt { transform-origin:50% 100%; }
+  #weapon svg g, #weapon svg rect { transform-box:view-box; }
+  @keyframes gSway { 0%,100%{transform:translate(0,0) rotate(0)} 50%{transform:translate(2px,5px) rotate(-.6deg)} }
+  #gRecoil.fire { animation:gRecoil .17s ease-out; }
+  @keyframes gRecoil { 0%{transform:none} 20%{transform:translateY(20px) scale(1.07)} 100%{transform:none} }
+  #gRecoil.fire #gSlide { animation:gSlideBack .15s ease-out; }
+  @keyframes gSlideBack { 0%{transform:translateY(0)} 30%{transform:translateY(10px)} 100%{transform:translateY(0)} }
+  #gRecoil.fire #gFlash { animation:gFlash .1s ease-out; }
+  @keyframes gFlash { 0%{opacity:1} 100%{opacity:0} }
+  #gRecoil.fire #gCasing { animation:gCasing .45s ease-out; }
+  @keyframes gCasing { 0%{opacity:1;transform:translate(0,0) rotate(0)} 100%{opacity:0;transform:translate(95px,-70px) rotate(320deg)} }
+
+  /* Recarga (dura lo mismo que el servidor: 1.5 s) */
+  #weapon.reloading #gTilt { animation:rTilt 1.5s ease-in-out; }
+  @keyframes rTilt {
+    0%{transform:none} 14%{transform:translate(18px,30px) rotate(13deg)}
+    80%{transform:translate(18px,30px) rotate(13deg)} 92%{transform:translate(0,-6px) rotate(-2deg)} 100%{transform:none} }
+  #weapon.reloading #gMag { animation:rMag 1.5s ease-in-out; }
+  @keyframes rMag {
+    0%,12%{transform:translateY(0);opacity:1} 32%{transform:translateY(150px);opacity:0}
+    74%{transform:translateY(90px);opacity:0} 82%,100%{transform:translateY(0);opacity:1} }
+  #weapon.reloading #gHandL { animation:rHand 1.5s ease-in-out; }
+  @keyframes rHand {
+    0%,14%{transform:translate(0,0)} 34%{transform:translate(-80px,170px)}
+    50%{transform:translate(-80px,170px)} 74%,100%{transform:translate(0,0)} }
+  #gCarry { opacity:0; }
+  #weapon.reloading #gCarry { animation:rCarry 1.5s linear; }
+  @keyframes rCarry { 0%,48%{opacity:0} 50%,78%{opacity:1} 80%,100%{opacity:0} }
+  #weapon.reloading #gSlide { animation:rSlide 1.5s ease-in-out; }
+  @keyframes rSlide { 0%,84%{transform:translateY(0)} 89%{transform:translateY(12px)} 96%,100%{transform:translateY(0)} }
+  #gSway, #gRecoil, #gTilt { will-change:transform; }
+  #colorPill { z-index:3; }
+  #cross, #hit, #zoomLabel { z-index:4; }
+  #editBar input[type=checkbox] { width:auto; padding:0; }
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<div id="rotate"><div class="ic">📱</div><p>Gira el celular en horizontal para jugar</p></div>
+
+<!-- Unirse -->
+<section id="join" class="screen solid on">
+  <h1>🔫 Láser Tag AR</h1>
+  <p class="sub">La cámara detecta personas: apunta y dispara.</p>
+  <input id="name" maxlength="16" placeholder="Tu nombre" autocomplete="off">
+
+  <div id="boxBrowser" style="margin-top:10px">
+    <div class="row"><button id="joinBtn" class="primary">Unirme a la partida</button></div>
+  </div>
+
+  <div id="boxApp" style="display:none">
+    <h2>🌐 En línea (con internet)</h2>
+    <div class="row"><button id="onCreate" class="primary">Crear sala</button></div>
+    <div class="row">
+      <input id="roomCode" placeholder="Código de sala" maxlength="6" autocomplete="off" autocapitalize="characters">
+      <button id="onJoin">Unirme</button>
+    </div>
+    <h2>📶 Sin internet (mismo WiFi)</h2>
+    <div class="row"><button id="lanCreate" class="primary">Crear partida</button></div>
+    <div class="row"><button id="lanFind">Buscar partidas cercanas</button></div>
+    <div id="lanList"></div>
+    <details style="margin-top:12px;color:var(--muted)">
+      <summary>¿No aparece tu partida? Conectar por IP</summary>
+      <div class="row">
+        <input id="server" placeholder="IP del anfitrión (ej. 192.168.43.1)" inputmode="decimal" autocomplete="off">
+        <button id="ipJoin">Conectar</button>
+      </div>
+    </details>
+  </div>
+
+  <div class="err" id="joinErr"></div>
+  <p class="sub">Se pedirá permiso para usar la cámara trasera.</p>
+</section>
+
+<!-- Lobby -->
+<section id="lobby" class="screen solid">
+  <h1>Sala de espera</h1>
+  <p class="sub" id="lobbyHint"></p>
+  <p class="sub">Ponte una prenda del color de tu punto (camiseta, gorro...). Así la cámara sabrá quién eres.</p>
+  <div id="ipBox" class="card" style="display:none"></div>
+  <div id="plist"></div>
+  <div class="row"><button id="editCtl">🎛 Personalizar controles</button></div>
+  <div id="hostCtl">
+    <h2>Configuración</h2>
+    <div class="row">
+      <select id="mode">
+        <option value="ffa">Todos contra todos</option>
+        <option value="teams">Por equipos (2 equipos)</option>
+      </select>
+      <select id="minutes">
+        <option value="2">2 min</option><option value="3">3 min</option>
+        <option value="5">5 min</option><option value="10">10 min</option>
+      </select>
+    </div>
+    <div class="row"><button id="startBtn" class="primary">Empezar partida</button></div>
+  </div>
+  <div class="err" id="lobbyMsg"></div>
+</section>
+
+<!-- Juego -->
+<section id="game" class="screen">
+  <div id="cross"></div>
+  <div id="hit">✕</div>
+  <div id="flash"></div>
+  <div class="top">
+    <div class="pill">
+      <div id="hpText">❤ 100</div>
+      <div id="hpbar"><div id="hpfill"></div></div>
+    </div>
+    <div class="pill" id="timer">0:00</div>
+    <div class="pill" id="score" style="text-align:right"></div>
+  </div>
+  <div id="feed"></div>
+<div id="weapon">
+  <div id="gSway"><div id="gRecoil"><div id="gTilt">
+  <svg viewBox="0 0 440 330" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="topG" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#2a2f40"/><stop offset=".55" stop-color="#4a5369"/><stop offset="1" stop-color="#6d7791"/></linearGradient>
+      <linearGradient id="rearG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a4157"/><stop offset="1" stop-color="#171a25"/></linearGradient>
+      <linearGradient id="gSkinG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f1c6a5"/><stop offset="1" stop-color="#cf9873"/></linearGradient>
+      <linearGradient id="gSleeveL" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#40506d"/><stop offset="1" stop-color="#1c2332"/></linearGradient>
+      <linearGradient id="gSleeveR" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#40506d"/><stop offset="1" stop-color="#1c2332"/></linearGradient>
+      <radialGradient id="flashG"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#ffe27a"/><stop offset="1" stop-color="#ff8a1f" stop-opacity="0"/></radialGradient>
+    </defs>
+    <g transform="translate(0,-4) translate(220,270) scale(1.18) translate(-220,-270)">
+    <!-- antebrazo derecho -->
+    <path d="M 252 270 L 292 258 L 420 330 L 300 330 Z" fill="url(#gSleeveR)"/>
+    <path d="M 246 266 L 292 252 L 300 270 L 256 284 Z" fill="#53628a"/>
+    <!-- corredera / arma -->
+    <g id="gMag"><rect x="206" y="284" width="28" height="52" rx="5" fill="#59627a"/>
+  <rect x="206" y="284" width="28" height="6" rx="3" fill="#2dd4bf"/></g>
+<polygon points="180.4,214.7 259.6,214.7 259.6,261.6 180.4,261.6" fill="url(#rearG)" />
+<g id="gSlide">
+<polygon points="180.4,214.7 259.6,214.7 247.0,140.0 193.0,140.0" fill="url(#topG)" />
+<polygon points="180.4,214.7 187.0,214.7 197.5,140.0 193.0,140.0" fill="#8e98b2" opacity=".55"/>
+<polygon points="253.0,214.7 259.6,214.7 247.0,140.0 242.5,140.0" fill="#8e98b2" opacity=".35"/>
+<polygon points="227.3,175.6 253.0,175.6 249.0,151.7 226.4,151.7" fill="#0f121a" opacity=".8"/>
+<line x1="186.5" y1="203.5" x2="253.5" y2="203.5" stroke="#0f121a" stroke-width="2.4" stroke-linecap="round" opacity=".7"/>
+<line x1="188.0" y1="193.3" x2="252.0" y2="193.3" stroke="#0f121a" stroke-width="2.4" stroke-linecap="round" opacity=".7"/>
+<line x1="189.4" y1="184.1" x2="250.6" y2="184.1" stroke="#0f121a" stroke-width="2.4" stroke-linecap="round" opacity=".7"/>
+<line x1="190.7" y1="175.6" x2="249.3" y2="175.6" stroke="#0f121a" stroke-width="2.4" stroke-linecap="round" opacity=".7"/>
+<line x1="220.0" y1="165.3" x2="220.0" y2="140.0" stroke="#0f121a" stroke-width="1.2" opacity=".25"/>
+<polygon points="190.2,187.2 208.6,187.2 208.6,207.1 190.2,207.1" fill="#10131c" /><polygon points="190.2,187.2 208.6,187.2 209.2,177.1 191.7,177.1" fill="#3a4258" />
+<polygon points="231.4,187.2 249.8,187.2 249.8,207.1 231.4,207.1" fill="#10131c" /><polygon points="231.4,187.2 249.8,187.2 248.3,177.1 230.8,177.1" fill="#3a4258" />
+<circle cx="199.4" cy="197.2" r="2.6" fill="#f4f6ff"/>
+<circle cx="240.6" cy="197.2" r="2.6" fill="#f4f6ff"/>
+<polygon points="215.4,127.3 224.6,127.3 224.6,143.7 215.4,143.7" fill="#10131c" /><polygon points="215.4,127.3 224.6,127.3 224.5,124.3 215.5,124.3" fill="#3a4258" />
+<circle cx="220.0" cy="135.5" r="1.9" fill="#7cffb2"/>
+</g>
+    </g>
+    <!-- empuñadura (parte trasera) -->
+    <path d="M 203 259 L 237 259 L 241 330 L 199 330 Z" fill="#1b1f2b"/>
+    <g id="gFlash" opacity="0">
+  <ellipse cx="220.0" cy="132.0" rx="64" ry="46" fill="url(#flashG)"/>
+  <polygon points="220.0,60.0 232.0,112.0 274.0,90.0 244.0,126.0 286.0,140.0 236.0,144.0 204.0,144.0 154.0,140.0 196.0,126.0 166.0,90.0 208.0,112.0" fill="#fff4b8" opacity=".95"/>
+</g>
+    <g transform="translate(0,-4) translate(220,270) scale(1.18) translate(-220,-270)">
+    <!-- mano derecha (fuerte): dorso, dedos y pulgar hacia adelante -->
+    <path d="M 232 262 C 252 250 296 252 316 270 C 330 286 322 312 296 322 C 270 332 238 324 226 304 Z" fill="#d49b76"/>
+    <path d="M 240 270 C 262 262 292 266 306 280" fill="none" stroke="#b97f5c" stroke-width="3" stroke-linecap="round" opacity=".7"/>
+    <path d="M 238 262 C 232 246 238 226 246 212 C 254 214 258 232 258 262 Z" fill="url(#gSkinG)"/>
+    <!-- mano izquierda (apoyo) -->
+    <g id="gHandL">
+      <path d="M 188 270 L 148 258 L 20 330 L 140 330 Z" fill="url(#gSleeveL)"/>
+      <path d="M 194 266 L 148 252 L 140 270 L 184 284 Z" fill="#53628a"/>
+      <path d="M 208 262 C 188 250 144 252 124 270 C 110 286 118 312 144 322 C 170 332 202 324 214 304 Z" fill="#d49b76"/>
+      <path d="M 200 270 C 178 262 148 266 134 280" fill="none" stroke="#b97f5c" stroke-width="3" stroke-linecap="round" opacity=".7"/>
+      <path d="M 202 262 C 208 246 202 226 194 212 C 186 214 182 232 182 262 Z" fill="url(#gSkinG)"/>
+      <g id="gCarry"><rect x="206" y="284" width="28" height="52" rx="5" fill="#59627a"/><rect x="206" y="284" width="28" height="6" rx="3" fill="#2dd4bf"/></g>
+    </g>
+    </g>
+    <rect id="gCasing" x="238.3" y="158.9" width="11" height="6" rx="2" fill="#e0b24a" opacity="0"/>
+  </svg>
+  </div></div></div>
+</div>
+  <div id="scope"></div>
+  <div id="zoomLabel"></div>
+  <button id="gear" title="Personalizar controles">⚙</button>
+  <button class="ctl" id="reload" data-k="reload">Recargar</button>
+  <button class="ctl" id="zoom2" data-k="zoom2">x2</button>
+  <button class="ctl" id="zoom4" data-k="zoom4">x4</button>
+  <button class="ctl" id="fire" data-k="fire">FUEGO<br><span id="ammo" style="font-size:14px">12</span></button>
+  <div class="pill mycolor" id="colorPill"><span class="dot" id="myDot"></span><span id="myColor"></span></div>
+  <div id="editBar">
+    <div id="editHint">Arrastra los botones para moverlos. Toca uno para elegirlo y cambiar su tamaño.</div>
+    <div class="r"><span id="selName" style="min-width:78px;font-weight:700"></span><input type="range" id="sizeRange" min="50" max="200" step="5"></div>
+    <div class="r"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="showGun" checked> Mostrar arma en pantalla</label></div>
+    <div class="r"><button id="editReset" style="flex:1">Restablecer</button><button id="editDone" class="primary" style="flex:1">Listo</button></div>
+  </div>
+  <div id="dead"><div>Eliminado</div><div style="font-size:16px;font-weight:500" id="respawn"></div></div>
+</section>
+
+<!-- Fin -->
+<section id="end" class="screen solid">
+  <h1 id="endTitle">Fin de la partida</h1>
+  <table><thead><tr><th>Jugador</th><th>Bajas</th><th>Muertes</th></tr></thead><tbody id="rank"></tbody></table>
+  <div class="row"><button id="againBtn" class="primary">Volver a la sala</button></div>
+  <p class="sub" id="endHint"></p>
+</section>
+
+<script src="config.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+let ws = null, S = null, stream = null, actx = null;
+const video = $('cam');
+
+// ---------- Audio y vibración ----------
+function beep(freq, dur, type, vol) {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type || 'square'; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol || 0.15, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + dur);
+  } catch (e) {}
+}
+const vib = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} };
+
+// ---------- Cámara ----------
+async function startCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $('joinErr').textContent = 'La cámara requiere abrir la página por https:// (acepta el aviso del certificado).';
+    return false;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    return true;
+  } catch (e) {
+    $('joinErr').textContent = 'No se pudo abrir la cámara: ' + e.message;
+    return false;
+  }
+}
+
+// ---------- Detección de personas (MediaPipe, todo local) ----------
+let detector = null;
+let lastAim = { t: 0, hit: false, key: null };
+const MIN_H = 0.12;   // altura mínima de la persona (fracción del alto del video)
+const SHRINK_X = 0.15; // se ignora el borde del recuadro para exigir mejor puntería
+const SHRINK_Y = 0.05;
+
+async function initDetector() {
+  const mod = await import(IN_APP ? '/mp/vision_bundle.js' : '/mp/vision_bundle.mjs');
+  const fileset = await mod.FilesetResolver.forVisionTasks('/mp/wasm');
+  const opts = (delegate) => ({
+    baseOptions: { modelAssetPath: '/models/efficientdet_lite0_uint8.tflite', delegate },
+    runningMode: 'VIDEO',
+    scoreThreshold: 0.45,
+    maxResults: 5,
+    categoryAllowlist: ['person'],
+  });
+  try { detector = await mod.ObjectDetector.createFromOptions(fileset, opts('GPU')); }
+  catch (e) { detector = await mod.ObjectDetector.createFromOptions(fileset, opts('CPU')); }
+}
+
+function rgb2hsv(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let hh = 0;
+  if (d) {
+    if (mx === r) hh = ((g - b) / d) % 6;
+    else if (mx === g) hh = (b - r) / d + 2;
+    else hh = (r - g) / d + 4;
+    hh *= 60; if (hh < 0) hh += 360;
+  }
+  return [hh, mx ? d / mx : 0, mx];
+}
+
+// Identifica al jugador por el color de su torso dentro del recuadro de la persona
+const tc = document.createElement('canvas');
+tc.width = 24; tc.height = 24;
+const tctx = tc.getContext('2d', { willReadFrequently: true });
+const HUE_TOL = 24, MIN_RATIO = 0.12;
+function identify(b, targets, f) {
+  if (!targets || !targets.length) return null;
+  const vw = f.w, vh = f.h;
+  const sx = Math.max(0, b.originX + b.width * 0.25), sw = Math.min(vw - sx, b.width * 0.5);
+  const sy = Math.max(0, b.originY + b.height * 0.18), sh = Math.min(vh - sy, b.height * 0.37);
+  if (sw < 2 || sh < 2) return null;
+  tctx.drawImage(f.src, sx, sy, sw, sh, 0, 0, 24, 24);
+  const data = tctx.getImageData(0, 0, 24, 24).data;
+  const counts = {};
+  targets.forEach((t) => (counts[t.key] = 0));
+  for (let i = 0; i < data.length; i += 4) {
+    const [hh, s, v] = rgb2hsv(data[i], data[i + 1], data[i + 2]);
+    if (s < 0.4 || v < 0.28) continue;
+    for (const t of targets) {
+      const diff = Math.min(Math.abs(hh - t.hue), 360 - Math.abs(hh - t.hue));
+      if (diff <= HUE_TOL) counts[t.key]++;
+    }
+  }
+  let best = null, bestN = 0;
+  for (const k in counts) if (counts[k] > bestN) { best = k; bestN = counts[k]; }
+  return bestN / 576 >= MIN_RATIO ? best : null;
+}
+
+// ---------- Zoom (mira x2 / x4) ----------
+// Se usa el zoom real de la cámara si existe; lo que falte se completa recortando el centro de la imagen.
+// La detección analiza SOLO lo que se ve en pantalla, así los rivales lejanos se detectan mejor con zoom.
+let zoom = 1, hwZoom = 1, digitalZoom = 1, zoomSeq = 0;
+const zc = document.createElement('canvas');
+const zctx = zc.getContext('2d');
+function frameSource() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (digitalZoom <= 1.01) return { src: video, w: vw, h: vh };
+  const cw = vw / digitalZoom, ch = vh / digitalZoom;
+  const W = 480, H = Math.max(2, Math.round(480 * ch / cw));
+  if (zc.width !== W || zc.height !== H) { zc.width = W; zc.height = H; }
+  zctx.drawImage(video, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, W, H);
+  return { src: zc, w: W, h: H };
+}
+async function setZoom(z) {
+  const my = ++zoomSeq;
+  zoom = z;
+  $('zoom2').classList.toggle('on', z === 2);
+  $('zoom4').classList.toggle('on', z === 4);
+  $('scope').classList.toggle('on', z > 1);
+  $('weapon').classList.toggle('scoped', z > 1);
+  $('zoomLabel').textContent = z > 1 ? 'x' + z : '';
+  let hw = 1;
+  try {
+    const track = stream && stream.getVideoTracks()[0];
+    const caps = track && track.getCapabilities ? track.getCapabilities() : null;
+    if (caps && caps.zoom) {
+      const target = Math.min(caps.zoom.max, Math.max(caps.zoom.min, z));
+      await track.applyConstraints({ advanced: [{ zoom: target }] });
+      const st = track.getSettings ? track.getSettings() : {};
+      hw = st.zoom || target;
+    }
+  } catch (e) { hw = 1; }
+  if (my !== zoomSeq) return;   // llegó otra orden de zoom más reciente
+  hwZoom = hw;
+  digitalZoom = Math.max(1, z / hw);
+  video.style.transform = digitalZoom > 1.01 ? 'scale(' + digitalZoom + ')' : '';
+  lastAim.t = 0;
+}
+
+// Devuelve { hit, key }: hit = hay una persona bajo la mira; key = color identificado (o null)
+function aim(force) {
+  if (!detector || video.readyState < 2 || !video.videoWidth) return { hit: false, key: null };
+  const now = performance.now();
+  if (!force && now - lastAim.t < 100) return lastAim;
+  let hit = false, key = null;
+  try {
+    const f = frameSource();
+    const vw = f.w, vh = f.h;
+    const cx = vw / 2, cy = vh / 2;
+    const res = detector.detectForVideo(f.src, now);
+    for (const d of res.detections) {
+      const b = d.boundingBox;
+      if (!b || b.height / vh < MIN_H) continue;
+      if (cx > b.originX + b.width * SHRINK_X && cx < b.originX + b.width * (1 - SHRINK_X) &&
+          cy > b.originY + b.height * SHRINK_Y && cy < b.originY + b.height * (1 - SHRINK_Y)) {
+        hit = true;
+        key = identify(b, S && S.targets, f);
+        break;
+      }
+    }
+  } catch (e) {}
+  lastAim = { t: now, hit, key };
+  return lastAim;
+}
+
+// ---------- Conexión ----------
+const IN_APP = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+const HOST_PORT = 3001;
+const ONLINE_HOST = String(window.LASERTAG_ONLINE || '').trim();
+let hostEngine = null, hostIps = [];
+let joinInfo = { room: null, create: false };
+
+const setErr = (t) => { $('joinErr').textContent = t; };
+function setBusy(b) { document.querySelectorAll('#join button').forEach((x) => (x.disabled = b)); }
+function randomCode() {
+  const A = 'ABCDEFGHJKMNPQRSTUVWXYZ'; let s = '';
+  for (let i = 0; i < 4; i++) s += A[Math.floor(Math.random() * A.length)];
+  return s;
+}
+const getWs = () => window.Capacitor.registerPlugin('WsServer');
+
+if (IN_APP) {
+  $('boxApp').style.display = 'block';
+  $('boxBrowser').style.display = 'none';
+  try {
+    $('server').value = localStorage.getItem('lt_server') || '';
+    $('name').value = localStorage.getItem('lt_name') || '';
+  } catch (e) {}
+}
+
+function loadEngine() {
+  if (window.createGameHost) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = '/engine.js';
+    s.onload = res;
+    s.onerror = () => rej(new Error('falta engine.js en la app'));
+    document.head.append(s);
+  });
+}
+
+// Modo sin internet: este celular ejecuta el servidor (WebSocket nativo + motor del juego)
+async function startHostServer(name) {
+  if (hostEngine) return;
+  await loadEngine();
+  const WsServer = getWs();
+  const eng = window.createGameHost({
+    send: (id, data) => { WsServer.send({ id, data }).catch(() => {}); },
+    kick: (id) => { WsServer.closeClient({ id }).catch(() => {}); },
+  });
+  const handles = [];
+  try {
+    handles.push(await WsServer.addListener('open', (e) => eng.open(e.id)));
+    handles.push(await WsServer.addListener('message', (e) => eng.message(e.id, e.data)));
+    handles.push(await WsServer.addListener('close', (e) => eng.close(e.id)));
+    await WsServer.start({ port: HOST_PORT });
+    await WsServer.startAnnounce({ name: 'Partida de ' + (name || 'jugador'), port: HOST_PORT });
+    const r = await WsServer.getIps();
+    hostIps = (r.ips || '').split(',').filter(Boolean);
+  } catch (e) {
+    handles.forEach((hd) => { try { hd.remove(); } catch (x) {} });
+    eng.stop();
+    throw e;
+  }
+  hostEngine = eng;
+}
+
+// Busca partidas en la red local (sin escribir IPs)
+async function lanScan() {
+  const list = $('lanList');
+  list.textContent = '';
+  setBusy(true);
+  setErr('Buscando partidas cercanas...');
+  try {
+    const r = await getWs().scan({ timeoutMs: 2500 });
+    const games = (r.games || '').split('\n').filter(Boolean).map((l) => {
+      const p = l.split('\t');
+      return { ip: p[0], port: p[1], name: p[2] || 'Partida' };
+    });
+    setBusy(false);
+    if (!games.length) {
+      setErr('No se encontraron partidas. Verifica que estén en el mismo WiFi (o en el punto de acceso del anfitrión).');
+      return;
+    }
+    setErr('Toca una partida para entrar:');
+    games.forEach((g) => {
+      const b = document.createElement('button');
+      b.className = 'primary';
+      b.style.marginTop = '8px';
+      b.textContent = '🎮 ' + g.name + '  (' + g.ip + ')';
+      b.onclick = () => enter({ mode: 'lan-join', url: 'ws://' + g.ip + ':' + g.port });
+      list.append(b);
+    });
+  } catch (e) {
+    setBusy(false);
+    setErr('No se pudo buscar: ' + (e.message || e));
+  }
+}
+
+// Despierta el servidor gratuito en la nube (puede estar dormido)
+async function wakeServer(base) {
+  for (let i = 0; i < 8; i++) {
+    try {
+      const ctl = new AbortController();
+      const tm = setTimeout(() => ctl.abort(), 15000);
+      await fetch(base + '/?wake=' + Date.now(), { mode: 'no-cors', signal: ctl.signal });
+      clearTimeout(tm);
+      return true;
+    } catch (e) { setErr('Despertando el servidor... (' + (i + 1) + '/8)'); }
+  }
+  return false;
+}
+
+// o = { mode: 'browser' | 'online' | 'lan-host' | 'lan-join', url?, room?, create? }
+async function enter(o) {
+  setErr('');
+  const name = $('name').value;
+  if (o.mode === 'online' && !ONLINE_HOST) {
+    setErr('Falta configurar el servidor en línea (archivo config.js).');
+    return;
+  }
+  try { localStorage.setItem('lt_name', name); } catch (e) {}
+  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch (e) {}
+  // Pantalla completa + bloqueo horizontal (debe hacerse dentro del toque del usuario)
+  try {
+    const el = document.documentElement;
+    if (el.requestFullscreen) await el.requestFullscreen();
+    if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape');
+  } catch (e) {}
+  const ok = await startCamera();
+  if (!ok) return;
+  setBusy(true);
+  setErr('Cargando detector de personas...');
+  try {
+    await initDetector();
+    setErr('');
+  } catch (e) {
+    setErr('No se pudo cargar el detector: ' + e.message);
+    setBusy(false);
+    return;
+  }
+  try { navigator.wakeLock && navigator.wakeLock.request('screen'); } catch (e) {}
+
+  let url = o.url;
+  if (o.mode === 'online') {
+    const host = ONLINE_HOST.replace(/^\w+:\/\//, '').replace(/\/+$/, '');
+    setErr('Conectando al servidor (puede tardar hasta 1 minuto si estaba dormido)...');
+    await wakeServer('https://' + host);
+    url = 'wss://' + host;
+  } else if (o.mode === 'lan-host') {
+    setErr('Iniciando partida...');
+    try { await startHostServer(name); setErr(''); }
+    catch (e) { setErr('No se pudo iniciar la partida: ' + (e.message || e)); setBusy(false); return; }
+    url = 'ws://127.0.0.1:' + HOST_PORT;
+  }
+
+  joinInfo = { room: o.room || null, create: !!o.create };
+  ws = new WebSocket(url);
+  ws.onerror = () => { setErr('No se pudo conectar. Revisa tu conexión.'); setBusy(false); };
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name, room: o.room || null, create: !!o.create }));
+  ws.onmessage = (ev) => handle(JSON.parse(ev.data));
+  ws.onclose = () => {
+    if (S) { alert('Conexión perdida con el servidor'); location.reload(); }
+    else setBusy(false);
+  };
+}
+
+$('joinBtn').onclick = () => enter({ mode: 'browser', url: 'wss://' + location.host });
+$('onCreate').onclick = () => enter({ mode: 'online', room: randomCode(), create: true });
+$('onJoin').onclick = () => {
+  const code = $('roomCode').value.trim().toUpperCase();
+  if (code.length < 3) { setErr('Escribe el código de sala'); return; }
+  enter({ mode: 'online', room: code, create: false });
+};
+$('lanCreate').onclick = () => enter({ mode: 'lan-host' });
+$('lanFind').onclick = () => lanScan();
+$('ipJoin').onclick = () => {
+  let s = $('server').value.trim().replace(/^\w+:\/\//, '');
+  if (!s) { setErr('Escribe la IP del anfitrión'); return; }
+  if (!/:\d+$/.test(s)) s += ':' + HOST_PORT;
+  try { localStorage.setItem('lt_server', s); } catch (e) {}
+  enter({ mode: 'lan-join', url: 'ws://' + s });
+};
+const sendMsg = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+
+function handle(m) {
+  switch (m.t) {
+    case 'state': S = m; render(); break;
+    case 'event': feed(m.text); $('lobbyMsg').textContent = m.text; break;
+    case 'hit':
+      $('hit').textContent = m.kill ? '☠' : '✕';
+      $('hit').classList.remove('show'); void $('hit').offsetWidth; $('hit').classList.add('show');
+      beep(m.kill ? 880 : 1200, 0.12, 'triangle', 0.2); vib(m.kill ? [60, 40, 60] : 30);
+      break;
+    case 'hurt':
+      $('flash').classList.remove('show'); void $('flash').offsetWidth; $('flash').classList.add('show');
+      beep(150, 0.25, 'sawtooth', 0.25); vib([150]);
+      feed('Te disparó ' + m.by);
+      break;
+    case 'dry': beep(300, 0.05, 'square', 0.1); break;
+    case 'error': setErr(m.msg); setBusy(false); break;
+  }
+}
+
+// ---------- Pantallas ----------
+function show(id) {
+  document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('on', s.id === id));
+  document.body.classList.toggle('ingame', id === 'game');
+}
+function render() {
+  if (editing && S.phase !== 'playing') return;
+  if (S.phase !== 'playing' && zoom !== 1) setZoom(1);
+  if (S.phase !== 'playing') { $('weapon').classList.remove('reloading', 'dead'); wasReloading = false; }
+  if (S.phase === 'lobby') renderLobby();
+  else if (S.phase === 'playing') renderGame();
+  else renderEnd();
+}
+const teamName = ['Equipo 1', 'Equipo 2'];
+
+function renderLobby() {
+  show('lobby');
+  const box = $('ipBox');
+  if (joinInfo.room) {
+    box.style.display = 'flex';
+    box.textContent = 'Código de sala: ' + joinInfo.room + '  —  compártelo con tus amigos';
+  } else if (hostEngine) {
+    box.style.display = 'flex';
+    box.textContent = 'Partida abierta: tus amigos la verán en "Buscar partidas cercanas"' +
+      (hostIps.length ? ' (IP: ' + hostIps.join(', ') + ')' : '. Conéctate a un WiFi o activa el punto de acceso');
+  } else box.style.display = 'none';
+  const host = S.you.id === S.hostId;
+  $('lobbyHint').textContent = host
+    ? 'Eres el anfitrión. Cuando todos estén, pulsa "Empezar".'
+    : 'Esperando a que el anfitrión inicie la partida...';
+  const pl = $('plist');
+  pl.textContent = '';
+  S.players.forEach((p) => {
+    const d = document.createElement('div'); d.className = 'card';
+    const n = document.createElement('span'); n.textContent = p.name + (p.id === S.you.id ? ' (tú)' : '');
+    const t = document.createElement('span'); t.className = 'tag';
+    t.textContent = p.id === S.hostId ? 'anfitrión' : '';
+    const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = p.hex;
+    d.append(dot, n, t); pl.append(d);
+  });
+  $('hostCtl').style.display = host ? 'block' : 'none';
+  if (document.activeElement !== $('mode')) $('mode').value = S.mode;
+  if (document.activeElement !== $('minutes')) $('minutes').value = String(S.minutes);
+  $('startBtn').disabled = S.players.length < 2;
+}
+$('mode').onchange = $('minutes').onchange = () =>
+  sendMsg({ t: 'config', mode: $('mode').value, minutes: $('minutes').value });
+$('startBtn').onclick = () => { $('lobbyMsg').textContent = ''; sendMsg({ t: 'start' }); };
+
+function fmt(s) { return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+
+function renderGame() {
+  show('game');
+  const y = S.you;
+  const wp = $('weapon');
+  wp.classList.toggle('dead', y.dead);
+  const rl = y.reloading && !y.dead;
+  if (rl !== wasReloading) {
+    wasReloading = rl;
+    wp.classList.remove('reloading');
+    if (rl) { void wp.offsetWidth; wp.classList.add('reloading'); }
+  }
+  $('hpText').textContent = '❤ ' + y.hp;
+  const f = $('hpfill');
+  f.style.width = y.hp + '%';
+  f.style.background = y.hp > 50 ? '#22c55e' : y.hp > 25 ? '#facc15' : '#ef4444';
+  $('timer').textContent = fmt(S.timeLeft);
+  $('ammo').textContent = y.reloading ? '...' : y.ammo + '/' + y.mag;
+  if (y.color) {
+    $('myDot').style.background = y.color.hex;
+    $('myColor').textContent = S.mode === 'teams' && y.team >= 0 ? y.color.name + ' · Equipo ' + (y.team + 1) : y.color.name;
+  }
+  if (S.mode === 'teams') {
+    $('score').textContent = 'Eq.1 ' + S.teamScore[0] + ' · Eq.2 ' + S.teamScore[1];
+  } else {
+    const me = S.players.find((p) => p.id === y.id);
+    $('score').textContent = 'Bajas: ' + (me ? me.kills : 0);
+  }
+  $('dead').classList.toggle('on', y.dead);
+  $('respawn').textContent = 'Reaparece en ' + y.respawnIn + 's';
+}
+
+function renderEnd() {
+  show('end');
+  const list = [...S.players].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+  if (S.mode === 'teams') {
+    const [r, b] = S.teamScore;
+    $('endTitle').textContent = r === b ? 'Empate' : 'Gana el equipo ' + (r > b ? '1' : '2') + ' (' + r + ' - ' + b + ')';
+  } else {
+    $('endTitle').textContent = list.length ? 'Gana ' + list[0].name : 'Fin de la partida';
+  }
+  const body = $('rank'); body.textContent = '';
+  list.forEach((p) => {
+    const tr = document.createElement('tr');
+    const c1 = document.createElement('td');
+    c1.textContent = p.name + (S.mode === 'teams' && p.team >= 0 ? ' (' + teamName[p.team] + ')' : '');
+    const c2 = document.createElement('td'); c2.textContent = p.kills;
+    const c3 = document.createElement('td'); c3.textContent = p.deaths;
+    tr.append(c1, c2, c3); body.append(tr);
+  });
+  const host = S.you.id === S.hostId;
+  $('againBtn').style.display = host ? 'block' : 'none';
+  $('endHint').textContent = host ? '' : 'Esperando al anfitrión...';
+}
+$('againBtn').onclick = () => sendMsg({ t: 'lobby' });
+
+function feed(text) {
+  const box = $('feed');
+  const d = document.createElement('div'); d.textContent = text;
+  box.append(d, document.createElement('br'));
+  setTimeout(() => { d.nextSibling && d.nextSibling.remove(); d.remove(); }, 4000);
+}
+
+// ---------- Disparo ----------
+let wasReloading = false, lastShotAt = 0;
+function gunFire() {
+  const g = $('gRecoil');
+  g.classList.remove('fire'); void g.offsetWidth; g.classList.add('fire');
+}
+function fire() {
+  if (!S || S.phase !== 'playing' || S.you.dead) return;
+  if (performance.now() - lastShotAt < 350) return;
+  if (S.you.reloading || S.you.ammo <= 0) { beep(300, 0.05, 'square', 0.1); return; }
+  const a = aim(true);
+  sendMsg({ t: 'shoot', hit: a.hit, target: a.key });
+  lastShotAt = performance.now();
+  gunFire();
+  beep(700, 0.09, 'square', 0.18); vib(25);
+}
+$('fire').onpointerdown = (e) => { if (editing) return; e.preventDefault(); fire(); };
+$('game').addEventListener('pointerdown', (e) => {
+  if (editing || e.target.closest('button')) return;
+  fire();
+});
+$('reload').onclick = () => { if (!editing) sendMsg({ t: 'reload' }); };
+$('zoom2').onclick = () => { if (!editing) setZoom(zoom === 2 ? 1 : 2); };
+$('zoom4').onclick = () => { if (!editing) setZoom(zoom === 4 ? 1 : 4); };
+
+// ---------- Controles personalizables ----------
+const DEFAULT_LAYOUT = {
+  fire:   { x: 90, y: 68, s: 1 },
+  reload: { x: 10, y: 78, s: 1 },
+  zoom2:  { x: 10, y: 50, s: 0.9 },
+  zoom4:  { x: 23, y: 50, s: 0.9 },
+};
+const CTRL_NAME = { fire: 'Fuego', reload: 'Recargar', zoom2: 'Mira x2', zoom4: 'Mira x4' };
+const clamp = (v, a, b2) => Math.min(b2, Math.max(a, v));
+let editing = false, sel = 'fire', drag = null;
+let layout = loadLayout();
+
+function loadLayout() {
+  const L = JSON.parse(JSON.stringify(DEFAULT_LAYOUT));
+  try {
+    const sv = JSON.parse(localStorage.getItem('lt_layout') || '{}');
+    for (const k in L) {
+      const v = sv[k];
+      if (!v) continue;
+      if (isFinite(v.x)) L[k].x = clamp(v.x, 3, 97);
+      if (isFinite(v.y)) L[k].y = clamp(v.y, 3, 97);
+      if (isFinite(v.s)) L[k].s = clamp(v.s, 0.5, 2);
+    }
+  } catch (e) {}
+  return L;
+}
+function saveLayout() { try { localStorage.setItem('lt_layout', JSON.stringify(layout)); } catch (e) {} }
+function applyLayout() {
+  for (const k in layout) {
+    const el = $(k);
+    el.style.left = layout[k].x + '%';
+    el.style.top = layout[k].y + '%';
+    el.style.setProperty('--s', layout[k].s);
+  }
+}
+function markSel() {
+  document.querySelectorAll('.ctl').forEach((el) => el.classList.toggle('sel', el.dataset.k === sel));
+  $('selName').textContent = CTRL_NAME[sel];
+  $('sizeRange').value = Math.round(layout[sel].s * 100);
+}
+function startEdit() {
+  editing = true;
+  document.body.classList.add('editing');
+  show('game');
+  markSel();
+}
+function endEdit() {
+  editing = false;
+  drag = null;
+  document.body.classList.remove('editing');
+  saveLayout();
+  if (S) render();
+}
+document.querySelectorAll('.ctl').forEach((el) => {
+  el.addEventListener('pointerdown', (e) => {
+    if (!editing) return;
+    e.preventDefault(); e.stopPropagation();
+    sel = el.dataset.k;
+    drag = { k: sel, id: e.pointerId };
+    try { el.setPointerCapture(e.pointerId); } catch (x) {}
+    markSel();
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!editing || !drag || drag.id !== e.pointerId) return;
+    layout[drag.k].x = clamp(e.clientX / window.innerWidth * 100, 3, 97);
+    layout[drag.k].y = clamp(e.clientY / window.innerHeight * 100, 3, 97);
+    applyLayout();
+  });
+  const end = (e) => { if (drag && drag.id === e.pointerId) { drag = null; saveLayout(); } };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+});
+$('sizeRange').oninput = () => { layout[sel].s = clamp($('sizeRange').value / 100, 0.5, 2); applyLayout(); };
+$('sizeRange').onchange = saveLayout;
+$('editReset').onclick = () => { layout = JSON.parse(JSON.stringify(DEFAULT_LAYOUT)); saveLayout(); applyLayout(); markSel(); };
+$('editDone').onclick = endEdit;
+$('gear').onclick = startEdit;
+$('editCtl').onclick = startEdit;
+applyLayout();
+
+let gunVisible = true;
+try { gunVisible = localStorage.getItem('lt_gun') !== '0'; } catch (e) {}
+function applyGun() { $('weapon').classList.toggle('hide', !gunVisible); $('showGun').checked = gunVisible; }
+$('showGun').onchange = () => {
+  gunVisible = $('showGun').checked;
+  try { localStorage.setItem('lt_gun', gunVisible ? '1' : '0'); } catch (e) {}
+  applyGun();
+};
+applyGun();
+
+// Indicador de objetivo: la mira se pone roja si hay una persona bajo ella
+setInterval(() => {
+  if (!S || S.phase !== 'playing' || S.you.dead) { $('cross').classList.remove('lock'); return; }
+  $('cross').classList.toggle('lock', aim(false).hit);
+}, 150);
+</script>
+</body>
+</html>

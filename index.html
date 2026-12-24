@@ -159,6 +159,15 @@
   #colorPill { z-index:3; }
   #cross, #hit, #zoomLabel { z-index:4; }
   #editBar input[type=checkbox] { width:auto; padding:0; }
+  #exitPractice { display:none; position:absolute; left:max(10px,env(safe-area-inset-left)); top:calc(max(10px,env(safe-area-inset-top)) + 58px);
+    width:auto; padding:8px 12px; font-size:13px; background:rgba(0,0,0,.6); z-index:5; }
+  body.practice #exitPractice { display:block; }
+  body.practice #feed { display:none; }
+  #diag { display:none; position:absolute; left:max(10px,env(safe-area-inset-left)); top:calc(max(10px,env(safe-area-inset-top)) + 100px);
+    font:11px/1.35 ui-monospace,monospace; white-space:pre; background:rgba(0,0,0,.62); color:#9ff5c2; padding:6px 8px;
+    border-radius:8px; pointer-events:none; z-index:5; }
+  body.diag #diag { display:block; }
+  body.editing #exitPractice, body.editing #diag { display:none !important; }
 </style>
 </head>
 <body>
@@ -206,6 +215,7 @@
   <p class="sub">Ponte una prenda del color de tu punto (camiseta, gorro...). Así la cámara sabrá quién eres.</p>
   <div id="ipBox" class="card" style="display:none"></div>
   <div id="plist"></div>
+  <div class="row"><button id="practiceBtn">🎯 Practicar sin rivales (probar controles y detección)</button></div>
   <div class="row"><button id="editCtl">🎛 Personalizar controles</button></div>
   <div id="hostCtl">
     <h2>Configuración</h2>
@@ -303,6 +313,8 @@
   <div id="scope"></div>
   <div id="zoomLabel"></div>
   <button id="gear" title="Personalizar controles">⚙</button>
+  <button id="exitPractice">✕ Salir de práctica</button>
+  <div id="diag"></div>
   <button class="ctl" id="reload" data-k="reload">Recargar</button>
   <button class="ctl" id="zoom2" data-k="zoom2">x2</button>
   <button class="ctl" id="zoom4" data-k="zoom4">x4</button>
@@ -312,6 +324,7 @@
     <div id="editHint">Arrastra los botones para moverlos. Toca uno para elegirlo y cambiar su tamaño.</div>
     <div class="r"><span id="selName" style="min-width:78px;font-weight:700"></span><input type="range" id="sizeRange" min="50" max="200" step="5"></div>
     <div class="r"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="showGun" checked> Mostrar arma en pantalla</label></div>
+    <div class="r"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="showDiag"> Mostrar diagnóstico de detección</label></div>
     <div class="r"><button id="editReset" style="flex:1">Restablecer</button><button id="editDone" class="primary" style="flex:1">Listo</button></div>
   </div>
   <div id="dead"><div>Eliminado</div><div style="font-size:16px;font-weight:500" id="respawn"></div></div>
@@ -368,7 +381,7 @@ async function startCamera() {
 // ---------- Detección de personas (MediaPipe, todo local) ----------
 let detector = null;
 let lastAim = { t: 0, hit: false, key: null };
-const MIN_H = 0.12;   // altura mínima de la persona (fracción del alto del video)
+const MIN_H = 0.09;   // altura mínima de la persona (fracción del alto del video)
 const SHRINK_X = 0.15; // se ignora el borde del recuadro para exigir mejor puntería
 const SHRINK_Y = 0.05;
 
@@ -382,8 +395,7 @@ async function initDetector() {
     maxResults: 5,
     categoryAllowlist: ['person'],
   });
-  try { detector = await mod.ObjectDetector.createFromOptions(fileset, opts('GPU')); }
-  catch (e) { detector = await mod.ObjectDetector.createFromOptions(fileset, opts('CPU')); }
+  detector = await mod.ObjectDetector.createFromOptions(fileset, opts('CPU'));
 }
 
 function rgb2hsv(r, g, b) {
@@ -469,27 +481,44 @@ async function setZoom(z) {
 }
 
 // Devuelve { hit, key }: hit = hay una persona bajo la mira; key = color identificado (o null)
+const diag = { cycles: 0, persons: 0, score: 0, ms: 0, note: 'sin datos', err: '' };
 function aim(force) {
-  if (!detector || video.readyState < 2 || !video.videoWidth) return { hit: false, key: null };
+  if (!detector) { diag.note = 'detector no cargado'; return { hit: false, key: null }; }
+  if (video.readyState < 2 || !video.videoWidth) { diag.note = 'la cámara no da imagen'; return { hit: false, key: null }; }
   const now = performance.now();
   if (!force && now - lastAim.t < 100) return lastAim;
   let hit = false, key = null;
   try {
+    const t0 = performance.now();
     const f = frameSource();
     const vw = f.w, vh = f.h;
     const cx = vw / 2, cy = vh / 2;
     const res = detector.detectForVideo(f.src, now);
-    for (const d of res.detections) {
+    diag.ms = Math.round(performance.now() - t0);
+    diag.cycles++;
+    diag.err = '';
+    const dets = res.detections || [];
+    diag.persons = dets.length;
+    diag.score = dets.length && dets[0].categories && dets[0].categories[0] ? Math.round(dets[0].categories[0].score * 100) : 0;
+    let note = dets.length ? '' : 'no veo personas';
+    for (const d of dets) {
       const b = d.boundingBox;
-      if (!b || b.height / vh < MIN_H) continue;
+      if (!b) continue;
+      if (b.height / vh < MIN_H) { note = 'persona muy lejos: acércate o usa zoom'; continue; }
       if (cx > b.originX + b.width * SHRINK_X && cx < b.originX + b.width * (1 - SHRINK_X) &&
           cy > b.originY + b.height * SHRINK_Y && cy < b.originY + b.height * (1 - SHRINK_Y)) {
         hit = true;
         key = identify(b, S && S.targets, f);
+        note = 'EN LA MIRA';
         break;
       }
+      note = 'persona detectada: centra la mira sobre ella';
     }
-  } catch (e) {}
+    diag.note = note;
+  } catch (e) {
+    diag.err = String((e && e.message) || e).slice(0, 90);
+    diag.note = 'error de detección';
+  }
   lastAim = { t: now, hit, key };
   return lastAim;
 }
@@ -701,7 +730,10 @@ const sendMsg = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
 
 function handle(m) {
   switch (m.t) {
-    case 'state': S = m; render(); break;
+    case 'state':
+      serverS = m;
+      if (practice) { if (m.phase === 'playing') endPractice(); else break; }
+      S = m; render(); break;
     case 'event': feed(m.text); $('lobbyMsg').textContent = m.text; break;
     case 'hit':
       $('hit').textContent = m.kill ? '☠' : '✕';
@@ -724,6 +756,7 @@ function show(id) {
   document.body.classList.toggle('ingame', id === 'game');
 }
 function render() {
+  if (editing && S.phase === 'playing' && !editFromGame) { endEdit(); return; }
   if (editing && S.phase !== 'playing') return;
   if (S.phase !== 'playing' && zoom !== 1) setZoom(1);
   if (S.phase !== 'playing') { $('weapon').classList.remove('reloading', 'dead'); wasReloading = false; }
@@ -796,6 +829,7 @@ function renderGame() {
     const me = S.players.find((p) => p.id === y.id);
     $('score').textContent = 'Bajas: ' + (me ? me.kills : 0);
   }
+  if (practice) { $('timer').textContent = 'Práctica'; $('score').textContent = 'Impactos: ' + practiceHits; }
   $('dead').classList.toggle('on', y.dead);
   $('respawn').textContent = 'Reaparece en ' + y.respawnIn + 's';
 }
@@ -842,7 +876,7 @@ function fire() {
   if (performance.now() - lastShotAt < 350) return;
   if (S.you.reloading || S.you.ammo <= 0) { beep(300, 0.05, 'square', 0.1); return; }
   const a = aim(true);
-  sendMsg({ t: 'shoot', hit: a.hit, target: a.key });
+  if (practice) practiceShot(a); else sendMsg({ t: 'shoot', hit: a.hit, target: a.key });
   lastShotAt = performance.now();
   gunFire();
   beep(700, 0.09, 'square', 0.18); vib(25);
@@ -852,7 +886,7 @@ $('game').addEventListener('pointerdown', (e) => {
   if (editing || e.target.closest('button')) return;
   fire();
 });
-$('reload').onclick = () => { if (!editing) sendMsg({ t: 'reload' }); };
+$('reload').onclick = () => { if (editing) return; if (practice) practiceReload(); else sendMsg({ t: 'reload' }); };
 $('zoom2').onclick = () => { if (!editing) setZoom(zoom === 2 ? 1 : 2); };
 $('zoom4').onclick = () => { if (!editing) setZoom(zoom === 4 ? 1 : 4); };
 
@@ -865,7 +899,7 @@ const DEFAULT_LAYOUT = {
 };
 const CTRL_NAME = { fire: 'Fuego', reload: 'Recargar', zoom2: 'Mira x2', zoom4: 'Mira x4' };
 const clamp = (v, a, b2) => Math.min(b2, Math.max(a, v));
-let editing = false, sel = 'fire', drag = null;
+let editing = false, editFromGame = false, sel = 'fire', drag = null;
 let layout = loadLayout();
 
 function loadLayout() {
@@ -897,6 +931,7 @@ function markSel() {
   $('sizeRange').value = Math.round(layout[sel].s * 100);
 }
 function startEdit() {
+  editFromGame = !!(S && S.phase === 'playing');
   editing = true;
   document.body.classList.add('editing');
   show('game');
@@ -945,6 +980,54 @@ $('showGun').onchange = () => {
   applyGun();
 };
 applyGun();
+
+// ---------- Modo práctica (sin rivales, sin servidor) ----------
+let practice = false, serverS = null, practiceHits = 0, diagOn = false;
+function updateDiagVisibility() { document.body.classList.toggle('diag', practice || diagOn); }
+function startPractice() {
+  practice = true; practiceHits = 0;
+  const col = (serverS && serverS.you && serverS.you.color) || { name: 'Práctica', hex: '#2dd4bf' };
+  S = { t: 'state', phase: 'playing', mode: 'ffa', minutes: 0, timeLeft: 0, hostId: 0, teamScore: [0, 0], targets: [],
+    you: { id: -1, hp: 100, ammo: 12, mag: 12, reloading: false, dead: false, respawnIn: 0, team: -1, color: col },
+    players: [{ id: -1, name: 'Tú', hex: col.hex, team: -1, kills: 0, deaths: 0, alive: true }] };
+  document.body.classList.add('practice');
+  updateDiagVisibility();
+  render();
+}
+function endPractice() {
+  practice = false;
+  document.body.classList.remove('practice');
+  updateDiagVisibility();
+  if (zoom !== 1) setZoom(1);
+  S = serverS;
+  if (S) render();
+}
+function practiceShot(a) {
+  S.you.ammo--;
+  if (a.hit) { practiceHits++; handle({ t: 'hit', kill: false }); }
+  if (S.you.ammo <= 0) practiceReload();
+  renderGame();
+}
+function practiceReload() {
+  if (!practice || S.you.reloading || S.you.ammo >= S.you.mag) return;
+  S.you.reloading = true;
+  renderGame();
+  setTimeout(() => {
+    if (!practice) return;
+    S.you.reloading = false; S.you.ammo = S.you.mag;
+    renderGame();
+  }, 1500);
+}
+$('practiceBtn').onclick = startPractice;
+$('exitPractice').onclick = endPractice;
+$('showDiag').onchange = () => { diagOn = $('showDiag').checked; updateDiagVisibility(); };
+setInterval(() => {
+  if (!document.body.classList.contains('diag')) return;
+  $('diag').textContent =
+    'Detector: ' + (detector ? 'listo (CPU)' : 'NO cargado') + ' · ' + diag.cycles + ' ciclos · ' + diag.ms + ' ms\n' +
+    'Personas: ' + diag.persons + (diag.persons ? ' (' + diag.score + '%)' : '') + '\n' + diag.note +
+    (diag.err ? '\nERROR: ' + diag.err : '');
+}, 300);
 
 // Indicador de objetivo: la mira se pone roja si hay una persona bajo ella
 setInterval(() => {
